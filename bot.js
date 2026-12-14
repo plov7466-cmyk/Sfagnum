@@ -227,32 +227,33 @@ function buildPanelV2() {
 // =========================
 function buildVoiceKickPanelV2(channel) {
     const container = new ContainerBuilder()
-        .setAccentColor(config.COLORS.WARN);
+        .setAccentColor(config.COLORS.MOSS); // 🌿 зелёная полоса слева
 
     container.addTextDisplayComponents(
         new TextDisplayBuilder().setContent(
             `# 🗳️ Голосование за кик\n\n` +
-            `Если кто-то мешает общению в войсе — нажми на кнопку и выбери, кого изгнать.\n` +
-            `Действует **правило первенства**: кто зашёл раньше, того изгнать нельзя.\n` +
-            `После изгнания возврат в канал недоступен **1 час**.`
+            `Если кто-то мешает общению в войсе — нажми на кнопку и выбери, кого кикнуть или позови модератора.`
         )
     );
 
     container.addSeparatorComponents(new SeparatorBuilder());
 
-    const btn = new ButtonBuilder()
-        .setCustomId(`voicekick_open_${channel.id}`)
-        .setLabel('Проголосовать за кик')
-        .setStyle(ButtonStyle.Danger);
+    container.addActionRowComponents(
+        new ActionRowBuilder().addComponents(
+            new ButtonBuilder()
+                .setCustomId(`voicekick_mod_${channel.id}`)
+                .setLabel('Пригласить модерацию')
+                .setStyle(ButtonStyle.Primary)
+        )
+    );
 
-    if (config.EMOJI.DECLINE) btn.setEmoji({ id: config.EMOJI.DECLINE });
-
-    container.addSectionComponents(
-        new SectionBuilder()
-            .addTextDisplayComponents(
-                new TextDisplayBuilder().setContent('Нажми, чтобы выбрать участника')
-            )
-            .setButtonAccessory(btn)
+    container.addActionRowComponents(
+        new ActionRowBuilder().addComponents(
+            new ButtonBuilder()
+                .setCustomId(`voicekick_open_${channel.id}`)
+                .setLabel('Проголосовать за кик')
+                .setStyle(ButtonStyle.Secondary)
+        )
     );
 
     return container;
@@ -689,7 +690,38 @@ client.on('interactionCreate', async (interaction) => {
             return;
         }
 
-        // 8) Кнопка "Проголосовать за кик"
+        // 8) Кнопка «Пригласить модерацию»
+        if (interaction.isButton() && interaction.customId.startsWith('voicekick_mod_')) {
+            const channelId = interaction.customId.split('_')[2];
+            const channel = await interaction.guild.channels.fetch(channelId).catch(() => null);
+
+            if (!channel || channel.type !== ChannelType.GuildVoice) {
+                return interaction.reply({ content: '🌊 Канал не найден.', ephemeral: true });
+            }
+
+            if (!interaction.member.voice.channelId || interaction.member.voice.channelId !== channelId) {
+                return interaction.reply({ content: '🌊 Ты должен находиться в этом войсе.', ephemeral: true });
+            }
+
+            const roleId = config.MOD_PING_ROLE_ID;
+            const ping = roleId ? `<@&${roleId}>` : 'модераторы';
+
+            try {
+                await channel.send(
+                    `${eMoss()} ${interaction.member} зовёт модерацию в <#${channelId}>.\n` +
+                    `${ping}, кто-нибудь из вас свободен?`
+                );
+            } catch (e) {
+                console.error('voicekick_mod:', e);
+            }
+
+            return interaction.reply({
+                content: `${eMoss()} Модерация приглашена в лужу.`,
+                ephemeral: true
+            });
+        }
+
+        // 9) Кнопка «Проголосовать за кик»
         if (interaction.isButton() && interaction.customId.startsWith('voicekick_open_')) {
             const channelId = interaction.customId.split('_')[2];
             const channel = await interaction.guild.channels.fetch(channelId).catch(() => null);
@@ -735,7 +767,7 @@ client.on('interactionCreate', async (interaction) => {
             });
         }
 
-        // 9) Селект цели кика
+        // 10) Селект цели кика
         if (interaction.isStringSelectMenu() && interaction.customId.startsWith('voicekick_select_')) {
             const channelId = interaction.customId.split('_')[2];
             const channel = await interaction.guild.channels.fetch(channelId).catch(() => null);
