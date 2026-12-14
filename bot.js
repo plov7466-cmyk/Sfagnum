@@ -107,6 +107,7 @@ const eMoss    = () => emojiFor(config.EMOJI.MOSS);
 const eMod     = () => emojiFor(config.EMOJI.MOD);
 const eSpeech  = () => emojiFor(config.EMOJI.SPEECH);
 const eGreen   = () => emojiFor(config.EMOJI.GREEN);
+const eVote    = () => emojiFor('1518852303245938698'); // 🗳️ кастом
 
 // =========================
 // 🧩 УТИЛИТЫ
@@ -231,24 +232,21 @@ function buildVoiceKickPanelV2(channel) {
 
     container.addTextDisplayComponents(
         new TextDisplayBuilder().setContent(
-            `# 🗳️ Голосование за кик\n\n` +
+            `# ${eVote()} Голосование за кик\n\n` +
             `Если кто-то мешает общению в войсе — нажми на кнопку и выбери, кого кикнуть или позови модератора.`
         )
     );
 
     container.addSeparatorComponents(new SeparatorBuilder());
 
+    // Обе кнопки одинакового стиля (Secondary) и одинаковой ширины:
+    // в V2 кнопки в одном ActionRow автоматически растягиваются равномерно.
     container.addActionRowComponents(
         new ActionRowBuilder().addComponents(
             new ButtonBuilder()
                 .setCustomId(`voicekick_mod_${channel.id}`)
                 .setLabel('Пригласить модерацию')
-                .setStyle(ButtonStyle.Primary)
-        )
-    );
-
-    container.addActionRowComponents(
-        new ActionRowBuilder().addComponents(
+                .setStyle(ButtonStyle.Secondary),
             new ButtonBuilder()
                 .setCustomId(`voicekick_open_${channel.id}`)
                 .setLabel('Проголосовать за кик')
@@ -706,7 +704,7 @@ client.on('interactionCreate', async (interaction) => {
                 await targetChannel.send({ components: [container], flags: MessageFlags.IsComponentsV2 });
                 panelsSent.add(targetChannel.id);
                 await interaction.reply({
-                    content: `${eMoss()} Панель голосования за кик отправлена в <#${targetChannel.id}>.`,
+                    content: `${eVote()} Панель голосования за кик отправлена в <#${targetChannel.id}>.`,
                     ephemeral: true
                 });
             } catch (e) {
@@ -787,7 +785,7 @@ client.on('interactionCreate', async (interaction) => {
             );
 
             return interaction.reply({
-                content: '🗳️ Выбери участника для изгнания:',
+                content: `${eVote()} Выбери участника для изгнания:`,
                 components: [select],
                 ephemeral: true
             });
@@ -831,7 +829,7 @@ client.on('interactionCreate', async (interaction) => {
             const needed = Math.max(1, Math.ceil(humans.size * config.VOICE_KICK.threshold));
 
             await interaction.update({
-                content: `🗳️ Ты проголосовал за изгнание ${target}. (${count}/${needed})`,
+                content: `${eVote()} Ты проголосовал за изгнание ${target}. (${count}/${needed})`,
                 components: []
             });
 
@@ -840,7 +838,7 @@ client.on('interactionCreate', async (interaction) => {
                 voiceKicks.banUser(channelId, targetId, config.VOICE_KICK.banDurationMs);
                 await target.voice.disconnect().catch(() => {});
                 await channel.send(
-                    `🗳️ **${target.displayName}** изгнан(а) из войса по решению большинства.\n` +
+                    `${eVote()} **${target.displayName}** изгнан(а) из войса по решению большинства.\n` +
                     `⏳ Возврат в этот канал недоступен в течение часа.`
                 ).catch(() => {});
             }
