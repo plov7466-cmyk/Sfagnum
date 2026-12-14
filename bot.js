@@ -285,8 +285,11 @@ client.once('clientReady', async () => {
             ]
         }
     ];
+
     for (const guild of client.guilds.cache.values()) {
-        guild.commands.set(commands).catch(() => {});
+        guild.commands.set(commands)
+            .then(() => console.log(`✅ Команды обновлены для ${guild.name}`))
+            .catch(err => console.error(`❌ Ошибка регистрации команд для ${guild.name}:`, err));
     }
 
     await restorePendingTickets();
