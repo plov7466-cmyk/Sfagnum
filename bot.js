@@ -271,7 +271,19 @@ client.once('clientReady', async () => {
 
     const commands = [
         { name: 'sphagnum_panel', description: 'Отправить панель связи с модератором' },
-        { name: 'voicekick_panel', description: 'Отправить панель голосования за кик в текущий войс' }
+        {
+            name: 'voicekick_panel',
+            description: 'Отправить панель голосования за кик в голосовой канал',
+            options: [
+                {
+                    name: 'channel',
+                    description: 'Голосовой канал (если не сидишь в войсе)',
+                    type: 7,            // ApplicationCommandOptionType.Channel
+                    required: false,
+                    channel_types: [2]  // ChannelType.GuildVoice
+                }
+            ]
+        }
     ];
     for (const guild of client.guilds.cache.values()) {
         guild.commands.set(commands).catch(() => {});
@@ -669,20 +681,31 @@ client.on('interactionCreate', async (interaction) => {
 
         // 7) Слэш-команда панели кика
         if (interaction.isChatInputCommand() && interaction.commandName === 'voicekick_panel') {
-            if (!interaction.member.permissions.has('ManageChannels')) {
+            const isAdmin = interaction.member.permissions.has('ManageChannels');
+            const isOwner = interaction.user.id === '773871220268990485';
+
+            if (!isAdmin && !isOwner) {
                 return interaction.reply({ content: '❌ Нужны права «Управление каналами».', ephemeral: true });
             }
 
-            const voiceChannel = interaction.member.voice.channel;
-            if (!voiceChannel) {
-                return interaction.reply({ content: '🌊 Ты не в голосовом канале.', ephemeral: true });
+            // Куда отправить: опция channel имеет приоритет; иначе — текущий войс.
+            let targetChannel = interaction.options.getChannel('channel') || interaction.member.voice.channel;
+
+            if (!targetChannel || targetChannel.type !== ChannelType.GuildVoice) {
+                return interaction.reply({
+                    content: '🌊 Укажи голосовой канал опцией `channel` или зайди в войс.',
+                    ephemeral: true
+                });
             }
 
             try {
-                const container = buildVoiceKickPanelV2(voiceChannel);
-                await voiceChannel.send({ components: [container], flags: MessageFlags.IsComponentsV2 });
-                panelsSent.add(voiceChannel.id);
-                await interaction.reply({ content: `${eMoss()} Панель голосования за кик отправлена в <#${voiceChannel.id}>.`, ephemeral: true });
+                const container = buildVoiceKickPanelV2(targetChannel);
+                await targetChannel.send({ components: [container], flags: MessageFlags.IsComponentsV2 });
+                panelsSent.add(targetChannel.id);
+                await interaction.reply({
+                    content: `${eMoss()} Панель голосования за кик отправлена в <#${targetChannel.id}>.`,
+                    ephemeral: true
+                });
             } catch (e) {
                 console.error('voicekick_panel:', e);
                 await interaction.reply({ content: '❌ Не удалось отправить панель.', ephemeral: true });
