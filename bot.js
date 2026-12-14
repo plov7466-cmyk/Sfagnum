@@ -10,10 +10,11 @@ const {
     ButtonStyle, MessageFlags, EmbedBuilder, ContainerBuilder, TextDisplayBuilder,
     SectionBuilder, SeparatorBuilder, MediaGalleryBuilder, MediaGalleryItemBuilder,
     StringSelectMenuBuilder, StringSelectMenuOptionBuilder,
-    ModalBuilder, TextInputBuilder, TextInputStyle
+    ModalBuilder, TextInputBuilder, TextInputStyle, ChannelType
 } = require('discord.js');
 
 const config = require('./config');
+const voiceKicks = require('./voiceKicks');
 
 // =========================
 // 🌐 HTTP-СЕРВЕР
@@ -33,13 +34,14 @@ const client = new Client({
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildMembers,
         GatewayIntentBits.DirectMessages,
-        GatewayIntentBits.MessageContent
+        GatewayIntentBits.MessageContent,
+        GatewayIntentBits.GuildVoiceStates
     ],
     partials: [Partials.Channel, Partials.Message]
 });
 
 // =========================
-// 💾 ХРАНИЛИЩЕ
+// 💾 ХРАНИЛИЩЕ ТИКЕТОВ
 // =========================
 const TICKETS_FILE = path.join(__dirname, 'tickets.json');
 let tickets = {};
@@ -161,8 +163,16 @@ function validateDescription(text) {
     return { ok: true, text: trimmed };
 }
 
+function isVoiceKickImmune(member) {
+    if (!member) return false;
+    if (member.user.bot) return true;
+    return member.roles.cache.some(r =>
+        config.VOICE_KICK.immuneRoles.includes(r.id)
+    );
+}
+
 // =========================
-// 🎨 ПАНЕЛЬ (Components V2)
+// 🎨 ПАНЕЛЬ ТИКЕТОВ (Components V2)
 // =========================
 function buildPanelV2() {
     const container = new ContainerBuilder().setAccentColor(config.COLORS.MOSS);
@@ -213,6 +223,42 @@ function buildPanelV2() {
 }
 
 // =========================
+// 🗳️ ПАНЕЛЬ КИК-ГОЛОСОВАНИЯ (Components V2)
+// =========================
+function buildVoiceKickPanelV2(channel) {
+    const container = new ContainerBuilder()
+        .setAccentColor(config.COLORS.WARN);
+
+    container.addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+            `# 🗳️ Голосование за кик\n\n` +
+            `Если кто-то мешает общению в войсе — нажми на кнопку и выбери, кого изгнать.\n` +
+            `Действует **правило первенства**: кто зашёл раньше, того изгнать нельзя.\n` +
+            `После изгнания возврат в канал недоступен **1 час**.`
+        )
+    );
+
+    container.addSeparatorComponents(new SeparatorBuilder());
+
+    const btn = new ButtonBuilder()
+        .setCustomId(`voicekick_open_${channel.id}`)
+        .setLabel('Проголосовать за кик')
+        .setStyle(ButtonStyle.Danger);
+
+    if (config.EMOJI.DECLINE) btn.setEmoji({ id: config.EMOJI.DECLINE });
+
+    container.addSectionComponents(
+        new SectionBuilder()
+            .addTextDisplayComponents(
+                new TextDisplayBuilder().setContent('Нажми, чтобы выбрать участника')
+            )
+            .setButtonAccessory(btn)
+    );
+
+    return container;
+}
+
+// =========================
 // 🚀 ЗАПУСК
 // =========================
 client.once('clientReady', async () => {
@@ -223,13 +269,17 @@ client.once('clientReady', async () => {
     }
 
     const commands = [
-        { name: 'sphagnum_panel', description: 'Отправить панель связи с модератором' }
+        { name: 'sphagnum_panel', description: 'Отправить панель связи с модератором' },
+        { name: 'voicekick_panel', description: 'Отправить панель голосования за кик в текущий войс' }
     ];
     for (const guild of client.guilds.cache.values()) {
         guild.commands.set(commands).catch(() => {});
     }
 
     await restorePendingTickets();
+
+    // 🗳️ Один раз при старте: досылаем панели в уже существующие лужи
+    await syncRoomPanels();
 });
 
 async function restorePendingTickets() {
@@ -239,6 +289,99 @@ async function restorePendingTickets() {
         }
     }
 }
+
+// =========================
+// 🗳️ ПАНЕЛИ КИКА В ЛУЖАХ
+// =========================
+const panelsSent = new Set(); // channelId, куда уже отправляли панель
+
+function isRoomBySuffix(channel) {
+    if (!channel || channel.type !== ChannelType.GuildVoice) return false;
+    const suffix = config.VOICE_KICK.ROOM_NAME_SUFFIX || "'s Лужа";
+    if (!channel.name.includes(suffix)) return false;
+    const ignore = new Set(config.VOICE_KICK.IGNORE_CHANNEL_IDS || []);
+    if (ignore.has(channel.id)) return false;
+    return true;
+}
+
+async function sendKickPanelTo(channel) {
+    if (panelsSent.has(channel.id)) return false;
+    try {
+        const container = buildVoiceKickPanelV2(channel);
+        await channel.send({
+            components: [container],
+            flags: MessageFlags.IsComponentsV2
+        });
+        panelsSent.add(channel.id);
+        console.log(`🗳️ Панель кика отправлена в лужу ${channel.id} (${channel.name})`);
+        return true;
+    } catch (e) {
+        console.error(`Не удалось отправить панель кика в ${channel.id}:`, e.message);
+        return false;
+    }
+}
+
+// Один раз при старте: досылаем панели в уже существующие лужи
+async function syncRoomPanels() {
+    for (const guild of client.guilds.cache.values()) {
+        const channels = await guild.channels.fetch().catch(() => null);
+        if (!channels) continue;
+
+        for (const ch of channels.values()) {
+            if (!isRoomBySuffix(ch)) continue;
+            if (panelsSent.has(ch.id)) continue;
+            await sendKickPanelTo(ch);
+        }
+    }
+}
+
+// Мгновенно: новая лужа создана
+client.on('channelCreate', async (channel) => {
+    try {
+        if (!isRoomBySuffix(channel)) return;
+        await sendKickPanelTo(channel);
+    } catch (e) {
+        console.error('channelCreate (voicekick):', e.message);
+    }
+});
+
+// Мгновенно: канал переименовали в лужу
+client.on('channelUpdate', async (oldChannel, newChannel) => {
+    try {
+        if (!isRoomBySuffix(newChannel)) return;
+        await sendKickPanelTo(newChannel);
+    } catch (e) {
+        console.error('channelUpdate (voicekick):', e.message);
+    }
+});
+
+// =========================
+// 🔊 ВОЙС: БЛОКИРОВКА ВХОДА ПОСЛЕ КИКА + ЧИСТКА ГОЛОСОВ
+// =========================
+client.on('voiceStateUpdate', async (oldState, newState) => {
+    try {
+        // Запрет входа после кика
+        if (!oldState.channelId && newState.channelId &&
+            newState.member && !newState.member.user.bot) {
+            if (voiceKicks.isBanned(newState.channelId, newState.member.id)) {
+                await newState.member.voice.disconnect().catch(() => {});
+                return;
+            }
+        }
+
+        // Чистим голоса вышедшего из канала
+        if (oldState.channelId && oldState.channelId !== newState.channelId &&
+            oldState.member && !oldState.member.user.bot) {
+            const chVotes = voiceKicks.getVotesFor(oldState.channelId);
+            for (const [targetId, set] of chVotes.entries()) {
+                set.delete(oldState.member.id);
+                if (set.size === 0) chVotes.delete(targetId);
+            }
+        }
+    } catch (e) {
+        console.error('voiceStateUpdate:', e);
+    }
+});
 
 // =========================
 // 🔘 ОБРАБОТКА INTERACTIONS
@@ -252,7 +395,7 @@ client.on('interactionCreate', async (interaction) => {
     });
 
     try {
-        // 1) Кнопка "Связаться с модератором" → Показываем меню
+        // 1) Кнопка "Связаться с модератором" → меню
         if (interaction.isButton() && interaction.customId === 'ticket_open') {
             const user = interaction.user;
             const guild = interaction.guild;
@@ -286,7 +429,7 @@ client.on('interactionCreate', async (interaction) => {
             });
         }
 
-        // 2) Выбор категории из меню → Показываем модальное окно
+        // 2) Выбор категории → модалка
         if (interaction.isStringSelectMenu() && interaction.customId === 'ticket_category_select') {
             const selectedCategory = interaction.values[0];
 
@@ -304,11 +447,10 @@ client.on('interactionCreate', async (interaction) => {
                 .setRequired(true);
 
             modal.addComponents(new ActionRowBuilder().addComponents(descInput));
-
             return await interaction.showModal(modal);
         }
 
-        // 2.1) Отправка модального окна с описанием
+        // 2.1) Отправка модалки
         if (interaction.isModalSubmit() && interaction.customId.startsWith('ticket_modal_')) {
             const user = interaction.user;
             const guild = interaction.guild;
@@ -333,7 +475,6 @@ client.on('interactionCreate', async (interaction) => {
             ticketMessages[user.id] = {};
             saveTickets();
 
-            // Собираем модераторов со всех указанных ролей
             const allMods = new Set();
             for (const roleId of config.SUPPORT_ROLE_IDS) {
                 const role = guild.roles.cache.get(roleId);
@@ -484,7 +625,7 @@ client.on('interactionCreate', async (interaction) => {
             return;
         }
 
-        // 5) Закрытие тикета (кнопка)
+        // 5) Закрытие тикета
         if (interaction.isButton() && interaction.customId.startsWith('ticket_close_')) {
             const userId = interaction.customId.split('_')[2];
             const t = findTicketByUser(userId);
@@ -508,7 +649,7 @@ client.on('interactionCreate', async (interaction) => {
             return interaction.update({ content: `${eClose()} Заявка закрыта.`, components: [] }).catch(() => {});
         }
 
-        // 6) Слэш-команда панели
+        // 6) Слэш-команда панели тикетов
         if (interaction.isChatInputCommand() && interaction.commandName === 'sphagnum_panel') {
             if (!interaction.member.permissions.has('Administrator')) {
                 return interaction.reply({ content: '❌ Только администратор может вызвать панель.', ephemeral: true });
@@ -524,6 +665,129 @@ client.on('interactionCreate', async (interaction) => {
             }
             return;
         }
+
+        // 7) Слэш-команда панели кика
+        if (interaction.isChatInputCommand() && interaction.commandName === 'voicekick_panel') {
+            if (!interaction.member.permissions.has('ManageChannels')) {
+                return interaction.reply({ content: '❌ Нужны права «Управление каналами».', ephemeral: true });
+            }
+
+            const voiceChannel = interaction.member.voice.channel;
+            if (!voiceChannel) {
+                return interaction.reply({ content: '🌊 Ты не в голосовом канале.', ephemeral: true });
+            }
+
+            try {
+                const container = buildVoiceKickPanelV2(voiceChannel);
+                await voiceChannel.send({ components: [container], flags: MessageFlags.IsComponentsV2 });
+                panelsSent.add(voiceChannel.id);
+                await interaction.reply({ content: `${eMoss()} Панель голосования за кик отправлена в <#${voiceChannel.id}>.`, ephemeral: true });
+            } catch (e) {
+                console.error('voicekick_panel:', e);
+                await interaction.reply({ content: '❌ Не удалось отправить панель.', ephemeral: true });
+            }
+            return;
+        }
+
+        // 8) Кнопка "Проголосовать за кик"
+        if (interaction.isButton() && interaction.customId.startsWith('voicekick_open_')) {
+            const channelId = interaction.customId.split('_')[2];
+            const channel = await interaction.guild.channels.fetch(channelId).catch(() => null);
+
+            if (!channel || channel.type !== ChannelType.GuildVoice) {
+                return interaction.reply({ content: '🌊 Канал не найден или это не войс.', ephemeral: true });
+            }
+
+            if (!interaction.member.voice.channelId || interaction.member.voice.channelId !== channelId) {
+                return interaction.reply({ content: '🌊 Ты должен находиться в этом войсе, чтобы голосовать.', ephemeral: true });
+            }
+
+            const voterJoined = interaction.member.voice.joinedTimestamp || 0;
+
+            const candidates = channel.members.filter(m =>
+                !m.user.bot &&
+                m.id !== interaction.member.id &&
+                !isVoiceKickImmune(m) &&
+                (m.voice.joinedTimestamp || 0) > voterJoined
+            );
+
+            if (candidates.size === 0) {
+                return interaction.reply({
+                    content: '🌿 По правилу первенства некого изгонять: все зашли раньше тебя или неприкосновенны.',
+                    ephemeral: true
+                });
+            }
+
+            const select = new ActionRowBuilder().addComponents(
+                new StringSelectMenuBuilder()
+                    .setCustomId(`voicekick_select_${channelId}`)
+                    .setPlaceholder('Выбери, кого изгнать')
+                    .addOptions(candidates.map(m => ({
+                        label: m.displayName,
+                        value: m.id
+                    })).slice(0, 25))
+            );
+
+            return interaction.reply({
+                content: '🗳️ Выбери участника для изгнания:',
+                components: [select],
+                ephemeral: true
+            });
+        }
+
+        // 9) Селект цели кика
+        if (interaction.isStringSelectMenu() && interaction.customId.startsWith('voicekick_select_')) {
+            const channelId = interaction.customId.split('_')[2];
+            const channel = await interaction.guild.channels.fetch(channelId).catch(() => null);
+            if (!channel) {
+                return interaction.update({ content: '🌊 Канал не найден.', components: [] });
+            }
+
+            const voter = interaction.member;
+            const targetId = interaction.values[0];
+            const target = await interaction.guild.members.fetch(targetId).catch(() => null);
+
+            if (!target || !target.voice.channelId || target.voice.channelId !== channelId) {
+                return interaction.update({ content: '🌾 Участник уже не в войсе.', components: [] });
+            }
+
+            if (isVoiceKickImmune(target)) {
+                return interaction.update({ content: '🌿 Неприкосновенный участник.', components: [] });
+            }
+
+            const voterJoined = voter.voice.joinedTimestamp || 0;
+            const targetJoined = target.voice.joinedTimestamp || 0;
+            if (voterJoined >= targetJoined) {
+                return interaction.update({
+                    content: '🌿 По правилу первенства нельзя изгнать того, кто зашёл раньше.',
+                    components: []
+                });
+            }
+
+            const { added, count } = voiceKicks.addVote(channelId, targetId, voter.id);
+            if (!added) {
+                return interaction.update({ content: `🌿 Ты уже голосовал за изгнание ${target}.`, components: [] });
+            }
+
+            const humans = channel.members.filter(m => !m.user.bot && m.id !== targetId);
+            const needed = Math.max(1, Math.ceil(humans.size * config.VOICE_KICK.threshold));
+
+            await interaction.update({
+                content: `🗳️ Ты проголосовал за изгнание ${target}. (${count}/${needed})`,
+                components: []
+            });
+
+            if (count >= needed) {
+                voiceKicks.clearVotes(channelId);
+                voiceKicks.banUser(channelId, targetId, config.VOICE_KICK.banDurationMs);
+                await target.voice.disconnect().catch(() => {});
+                await channel.send(
+                    `🗳️ **${target.displayName}** изгнан(а) из войса по решению большинства.\n` +
+                    `⏳ Возврат в этот канал недоступен в течение часа.`
+                ).catch(() => {});
+            }
+            return;
+        }
     } catch (e) {
         if (e.code === 10062) return;
         console.error('❌ Ошибка обработки interaction:', e);
@@ -534,7 +798,7 @@ client.on('interactionCreate', async (interaction) => {
 });
 
 // =========================
-// 💬 ПЕРЕСЫЛКА ЛС
+// 💬 ПЕРЕСЫЛКА ЛС (ТИКЕТЫ)
 // =========================
 client.on('messageCreate', async (message) => {
     if (message.author.bot) return;
