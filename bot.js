@@ -239,8 +239,6 @@ function buildVoiceKickPanelV2(channel) {
 
     container.addSeparatorComponents(new SeparatorBuilder());
 
-    // Обе кнопки одинакового стиля (Secondary) и одинаковой ширины:
-    // в V2 кнопки в одном ActionRow автоматически растягиваются равномерно.
     container.addActionRowComponents(
         new ActionRowBuilder().addComponents(
             new ButtonBuilder()
@@ -714,12 +712,12 @@ client.on('interactionCreate', async (interaction) => {
             return;
         }
 
-        // 8) Кнопка «Пригласить модерацию»
+        // 8) Кнопка «Пригласить модерацию» → уведомление в канал модерации
         if (interaction.isButton() && interaction.customId.startsWith('voicekick_mod_')) {
             const channelId = interaction.customId.split('_')[2];
-            const channel = await interaction.guild.channels.fetch(channelId).catch(() => null);
+            const voiceChannel = await interaction.guild.channels.fetch(channelId).catch(() => null);
 
-            if (!channel || channel.type !== ChannelType.GuildVoice) {
+            if (!voiceChannel || voiceChannel.type !== ChannelType.GuildVoice) {
                 return interaction.reply({ content: '🌊 Канал не найден.', ephemeral: true });
             }
 
@@ -727,20 +725,34 @@ client.on('interactionCreate', async (interaction) => {
                 return interaction.reply({ content: '🌊 Ты должен находиться в этом войсе.', ephemeral: true });
             }
 
+            const notifyChannelId = config.VOICE_KICK.MOD_NOTIFY_CHANNEL_ID;
+            const notifyChannel = await interaction.guild.channels.fetch(notifyChannelId).catch(() => null);
+
+            if (!notifyChannel || !notifyChannel.isTextBased()) {
+                return interaction.reply({
+                    content: '❌ Канал для уведомлений модерации не найден. Проверь `MOD_NOTIFY_CHANNEL_ID` в конфиге.',
+                    ephemeral: true
+                });
+            }
+
             const roleId = config.MOD_PING_ROLE_ID;
             const ping = roleId ? `<@&${roleId}>` : 'модераторы';
 
             try {
-                await channel.send(
+                await notifyChannel.send(
                     `${eMoss()} ${interaction.member} зовёт модерацию в <#${channelId}>.\n` +
                     `${ping}, кто-нибудь из вас свободен?`
                 );
             } catch (e) {
                 console.error('voicekick_mod:', e);
+                return interaction.reply({
+                    content: '❌ Не удалось отправить уведомление в канал модерации.',
+                    ephemeral: true
+                });
             }
 
             return interaction.reply({
-                content: `${eMoss()} Модерация приглашена в лужу.`,
+                content: `${eMoss()} Модерация приглашена. Уведомление отправлено в <#${notifyChannelId}>.`,
                 ephemeral: true
             });
         }
