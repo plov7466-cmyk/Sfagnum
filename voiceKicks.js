@@ -5,6 +5,7 @@ const FILE = path.join(__dirname, 'voiceKicks.json');
 
 let bans = {};          // { "channelId:userId": untilTs }
 const votes = new Map(); // channelId -> Map(targetId -> Set(voterId))
+const joinedOrder = new Map(); // channelId -> Map(userId -> firstJoinedAt)
 
 try {
     if (fs.existsSync(FILE)) {
@@ -93,7 +94,32 @@ function getVoteCount(channelId, targetId) {
     return votes.get(channelId)?.get(targetId)?.size || 0;
 }
 
+// =========================
+// 🕰️ ПОРЯДОК ЗАХОДА (правило первенства)
+// =========================
+function markJoined(channelId, userId, joinedAt = null) {
+    if (!joinedOrder.has(channelId)) joinedOrder.set(channelId, new Map());
+    const ch = joinedOrder.get(channelId);
+    if (!ch.has(userId)) {
+        ch.set(userId, joinedAt || Date.now());
+    }
+}
+
+function markLeft(channelId, userId) {
+    const ch = joinedOrder.get(channelId);
+    if (ch) {
+        ch.delete(userId);
+        if (ch.size === 0) joinedOrder.delete(channelId);
+    }
+}
+
+function getJoinedAt(channelId, userId) {
+    const ch = joinedOrder.get(channelId);
+    return ch?.get(userId) || 0;
+}
+
 module.exports = {
     banUser, isBanned, getBanUntil,
-    addVote, removeVote, clearVotes, getVoteCount, getVotesFor
+    addVote, removeVote, clearVotes, getVoteCount, getVotesFor,
+    markJoined, markLeft, getJoinedAt
 };

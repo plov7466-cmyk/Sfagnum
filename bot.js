@@ -274,9 +274,9 @@ client.once('clientReady', async () => {
                 {
                     name: 'channel',
                     description: 'Голосовой канал (если не сидишь в войсе)',
-                    type: 7,            // ApplicationCommandOptionType.Channel
+                    type: 7,
                     required: false,
-                    channel_types: [2]  // ChannelType.GuildVoice
+                    channel_types: [2]
                 }
             ]
         }
@@ -288,9 +288,21 @@ client.once('clientReady', async () => {
             .catch(err => console.error(`❌ Ошибка регистрации команд для ${guild.name}:`, err));
     }
 
-    await restorePendingTickets();
+    // 🕰️ Инициализация порядка захода по текущим участникам войсов
+    for (const guild of client.guilds.cache.values()) {
+        const channels = await guild.channels.fetch().catch(() => null);
+        if (!channels) continue;
+        for (const ch of channels.values()) {
+            if (ch.type !== ChannelType.GuildVoice) continue;
+            for (const m of ch.members.values()) {
+                if (m.user.bot) continue;
+                // Используем joinedTimestamp как fallback, если есть
+                voiceKicks.markJoined(ch.id, m.id, m.voice?.joinedTimestamp || Date.now());
+            }
+        }
+    }
 
-    // 🗳️ Один раз при старте: досылаем панели в уже существующие лужи
+    await restorePendingTickets();
     await syncRoomPanels();
 });
 
@@ -309,7 +321,6 @@ const PANELS_FILE = path.join(__dirname, 'voicePanels.json');
 let panelsSent = new Set();
 let sendingPanels = new Set();
 
-// Загрузка panelsSent из файла
 function loadPanelsSent() {
     try {
         if (!fs.existsSync(PANELS_FILE)) return;
@@ -342,14 +353,11 @@ function isRoomBySuffix(channel) {
 }
 
 async function sendKickPanelTo(channel, source = 'unknown') {
-    // Уже отправляли (в этой сессии / в файле) — пропускаем
     if (panelsSent.has(channel.id)) return false;
-    // Параллельная отправка в этот же канал — пропускаем
     if (sendingPanels.has(channel.id)) return false;
     sendingPanels.add(channel.id);
 
     try {
-        // Проверяем, нет ли панели в канале (последние 10 сообщений)
         try {
             const msgs = await channel.messages.fetch({ limit: 10 });
             const already = msgs.find(m =>
@@ -381,7 +389,6 @@ async function sendKickPanelTo(channel, source = 'unknown') {
     }
 }
 
-// Один раз при старте: досылаем панели в уже существующие лужи
 async function syncRoomPanels() {
     for (const guild of client.guilds.cache.values()) {
         const channels = await guild.channels.fetch().catch(() => null);
@@ -395,7 +402,6 @@ async function syncRoomPanels() {
     }
 }
 
-// Мгновенно: новая лужа создана
 client.on('channelCreate', async (channel) => {
     try {
         if (!isRoomBySuffix(channel)) return;
@@ -405,7 +411,6 @@ client.on('channelCreate', async (channel) => {
     }
 });
 
-// Мгновенно: канал переименовали в лужу
 client.on('channelUpdate', async (oldChannel, newChannel) => {
     try {
         if (!isRoomBySuffix(newChannel)) return;
@@ -416,10 +421,22 @@ client.on('channelUpdate', async (oldChannel, newChannel) => {
 });
 
 // =========================
-// 🔊 ВОЙС: БЛОКИРОВКА ВХОДА ПОСЛЕ КИКА + ЧИСТКА ГОЛОСОВ
+// 🔊 ВОЙС: УЧЁТ ПОРЯДКА + БАН + ЧИСТКА ГОЛОСОВ
 // =========================
 client.on('voiceStateUpdate', async (oldState, newState) => {
     try {
+        const member = newState.member || oldState.member;
+        if (member && !member.user.bot) {
+            // Покинул канал
+            if (oldState.channelId && oldState.channelId !== newState.channelId) {
+                voiceKicks.markLeft(oldState.channelId, member.id);
+            }
+            // Зашёл в канал
+            if (newState.channelId && oldState.channelId !== newState.channelId) {
+                voiceKicks.markJoined(newState.channelId, member.id);
+            }
+        }
+
         // Запрет входа после кика
         if (!oldState.channelId && newState.channelId &&
             newState.member && !newState.member.user.bot) {
@@ -735,7 +752,6 @@ client.on('interactionCreate', async (interaction) => {
                 return interaction.reply({ content: '❌ Нужны права «Управление каналами».', ephemeral: true });
             }
 
-            // Куда отправить: опция channel имеет приоритет; иначе — текущий войс.
             let targetChannel = interaction.options.getChannel('channel') || interaction.member.voice.channel;
 
             if (!targetChannel || targetChannel.type !== ChannelType.GuildVoice) {
@@ -761,7 +777,7 @@ client.on('interactionCreate', async (interaction) => {
             return;
         }
 
-        // 8) Кнопка «Пригласить модерацию» → уведомление в канал модерации
+        // 8) Кнопка «Пригласить модерацию»
         if (interaction.isButton() && interaction.customId.startsWith('voicekick_mod_')) {
             const channelId = interaction.customId.split('_')[2];
             const voiceChannel = await interaction.guild.channels.fetch(channelId).catch(() => null);
@@ -819,13 +835,13 @@ client.on('interactionCreate', async (interaction) => {
                 return interaction.reply({ content: '🌊 Ты должен находиться в этом войсе, чтобы голосовать.', ephemeral: true });
             }
 
-            const voterJoined = interaction.member.voice.joinedTimestamp || 0;
+            const voterJoined = voiceKicks.getJoinedAt(channelId, interaction.member.id);
 
             const candidates = channel.members.filter(m =>
                 !m.user.bot &&
                 m.id !== interaction.member.id &&
                 !isVoiceKickImmune(m) &&
-                (m.voice.joinedTimestamp || 0) > voterJoined
+                voiceKicks.getJoinedAt(channelId, m.id) > voterJoined
             );
 
             if (candidates.size === 0) {
@@ -872,8 +888,8 @@ client.on('interactionCreate', async (interaction) => {
                 return interaction.update({ content: '🌿 Неприкосновенный участник.', components: [] });
             }
 
-            const voterJoined = voter.voice.joinedTimestamp || 0;
-            const targetJoined = target.voice.joinedTimestamp || 0;
+            const voterJoined = voiceKicks.getJoinedAt(channelId, voter.id);
+            const targetJoined = voiceKicks.getJoinedAt(channelId, target.id);
             if (voterJoined >= targetJoined) {
                 return interaction.update({
                     content: '🌿 По правилу первенства нельзя изгнать того, кто зашёл раньше.',
