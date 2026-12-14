@@ -305,7 +305,32 @@ async function restorePendingTickets() {
 // =========================
 // 🗳️ ПАНЕЛИ КИКА В ЛУЖАХ
 // =========================
-const panelsSent = new Set(); // channelId, куда уже отправляли панель
+const PANELS_FILE = path.join(__dirname, 'voicePanels.json');
+let panelsSent = new Set();
+let sendingPanels = new Set();
+
+// Загрузка panelsSent из файла
+function loadPanelsSent() {
+    try {
+        if (!fs.existsSync(PANELS_FILE)) return;
+        const raw = fs.readFileSync(PANELS_FILE, 'utf8').trim();
+        if (!raw) return;
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) panelsSent = new Set(arr);
+    } catch (e) {
+        console.error('Не удалось загрузить voicePanels.json:', e.message);
+    }
+}
+
+function savePanelsSent() {
+    try {
+        fs.writeFileSync(PANELS_FILE, JSON.stringify([...panelsSent], null, 2), 'utf8');
+    } catch (e) {
+        console.error('Не удалось сохранить voicePanels.json:', e.message);
+    }
+}
+
+loadPanelsSent();
 
 function isRoomBySuffix(channel) {
     if (!channel || channel.type !== ChannelType.GuildVoice) return false;
@@ -316,20 +341,43 @@ function isRoomBySuffix(channel) {
     return true;
 }
 
-async function sendKickPanelTo(channel) {
+async function sendKickPanelTo(channel, source = 'unknown') {
+    // Уже отправляли (в этой сессии / в файле) — пропускаем
     if (panelsSent.has(channel.id)) return false;
+    // Параллельная отправка в этот же канал — пропускаем
+    if (sendingPanels.has(channel.id)) return false;
+    sendingPanels.add(channel.id);
+
     try {
+        // Проверяем, нет ли панели в канале (последние 10 сообщений)
+        try {
+            const msgs = await channel.messages.fetch({ limit: 10 });
+            const already = msgs.find(m =>
+                m.author.id === client.user.id &&
+                Array.isArray(m.components) &&
+                m.components.length > 0
+            );
+            if (already) {
+                panelsSent.add(channel.id);
+                savePanelsSent();
+                return false;
+            }
+        } catch { /* не смогли проверить — пробуем отправить */ }
+
         const container = buildVoiceKickPanelV2(channel);
         await channel.send({
             components: [container],
             flags: MessageFlags.IsComponentsV2
         });
         panelsSent.add(channel.id);
-        console.log(`🗳️ Панель кика отправлена в лужу ${channel.id} (${channel.name})`);
+        savePanelsSent();
+        console.log(`🗳️ [${source}] Панель кика отправлена в лужу ${channel.id} (${channel.name})`);
         return true;
     } catch (e) {
         console.error(`Не удалось отправить панель кика в ${channel.id}:`, e.message);
         return false;
+    } finally {
+        sendingPanels.delete(channel.id);
     }
 }
 
@@ -342,7 +390,7 @@ async function syncRoomPanels() {
         for (const ch of channels.values()) {
             if (!isRoomBySuffix(ch)) continue;
             if (panelsSent.has(ch.id)) continue;
-            await sendKickPanelTo(ch);
+            await sendKickPanelTo(ch, 'syncRoomPanels');
         }
     }
 }
@@ -351,7 +399,7 @@ async function syncRoomPanels() {
 client.on('channelCreate', async (channel) => {
     try {
         if (!isRoomBySuffix(channel)) return;
-        await sendKickPanelTo(channel);
+        await sendKickPanelTo(channel, 'channelCreate');
     } catch (e) {
         console.error('channelCreate (voicekick):', e.message);
     }
@@ -361,7 +409,7 @@ client.on('channelCreate', async (channel) => {
 client.on('channelUpdate', async (oldChannel, newChannel) => {
     try {
         if (!isRoomBySuffix(newChannel)) return;
-        await sendKickPanelTo(newChannel);
+        await sendKickPanelTo(newChannel, 'channelUpdate');
     } catch (e) {
         console.error('channelUpdate (voicekick):', e.message);
     }
@@ -701,6 +749,7 @@ client.on('interactionCreate', async (interaction) => {
                 const container = buildVoiceKickPanelV2(targetChannel);
                 await targetChannel.send({ components: [container], flags: MessageFlags.IsComponentsV2 });
                 panelsSent.add(targetChannel.id);
+                savePanelsSent();
                 await interaction.reply({
                     content: `${eVote()} Панель голосования за кик отправлена в <#${targetChannel.id}>.`,
                     ephemeral: true
@@ -938,6 +987,7 @@ async function shutdown(signal) {
     shuttingDown = true;
     console.log(`\n🧹 ${signal}. Сфагнум уходит в мох...`);
     saveTickets();
+    savePanelsSent();
     const forceExit = setTimeout(() => process.exit(0), 5000);
     client.destroy();
     clearTimeout(forceExit);
