@@ -166,10 +166,10 @@ function validateDescription(text) {
 
 function isVoiceKickImmune(member) {
     if (!member) return false;
-    if (member.user.bot) return true;
-    return member.roles.cache.some(r =>
+    if (member.user?.bot) return true;
+    return member.roles?.cache?.some(r =>
         config.VOICE_KICK.immuneRoles.includes(r.id)
-    );
+    ) || false;
 }
 
 // =========================
@@ -293,10 +293,9 @@ client.once('clientReady', async () => {
         const channels = await guild.channels.fetch().catch(() => null);
         if (!channels) continue;
         for (const ch of channels.values()) {
-            if (ch.type !== ChannelType.GuildVoice) continue;
+            if (!ch || ch.type !== ChannelType.GuildVoice) continue;
             for (const m of ch.members.values()) {
-                if (m.user.bot) continue;
-                // Используем joinedTimestamp как fallback, если есть
+                if (!m || m.user?.bot) continue;
                 voiceKicks.markJoined(ch.id, m.id, m.voice?.joinedTimestamp || Date.now());
             }
         }
@@ -344,15 +343,21 @@ function savePanelsSent() {
 loadPanelsSent();
 
 function isRoomBySuffix(channel) {
-    if (!channel || channel.type !== ChannelType.GuildVoice) return false;
-    const suffix = config.VOICE_KICK.ROOM_NAME_SUFFIX || "'s Лужа";
-    if (!channel.name.includes(suffix)) return false;
-    const ignore = new Set(config.VOICE_KICK.IGNORE_CHANNEL_IDS || []);
-    if (ignore.has(channel.id)) return false;
-    return true;
+    try {
+        if (!channel) return false;
+        if (channel.type !== ChannelType.GuildVoice) return false;
+        const suffix = config.VOICE_KICK.ROOM_NAME_SUFFIX || "'s Лужа";
+        if (typeof channel.name !== 'string' || !channel.name.includes(suffix)) return false;
+        const ignore = new Set(config.VOICE_KICK.IGNORE_CHANNEL_IDS || []);
+        if (ignore.has(channel.id)) return false;
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 async function sendKickPanelTo(channel, source = 'unknown') {
+    if (!channel || !channel.id) return false;
     if (panelsSent.has(channel.id)) return false;
     if (sendingPanels.has(channel.id)) return false;
     sendingPanels.add(channel.id);
@@ -361,7 +366,7 @@ async function sendKickPanelTo(channel, source = 'unknown') {
         try {
             const msgs = await channel.messages.fetch({ limit: 10 });
             const already = msgs.find(m =>
-                m.author.id === client.user.id &&
+                m.author?.id === client.user.id &&
                 Array.isArray(m.components) &&
                 m.components.length > 0
             );
@@ -395,7 +400,7 @@ async function syncRoomPanels() {
         if (!channels) continue;
 
         for (const ch of channels.values()) {
-            if (!isRoomBySuffix(ch)) continue;
+            if (!ch || !isRoomBySuffix(ch)) continue;
             if (panelsSent.has(ch.id)) continue;
             await sendKickPanelTo(ch, 'syncRoomPanels');
         }
@@ -403,6 +408,7 @@ async function syncRoomPanels() {
 }
 
 client.on('channelCreate', async (channel) => {
+    if (!channel) return;
     try {
         if (!isRoomBySuffix(channel)) return;
         await sendKickPanelTo(channel, 'channelCreate');
@@ -412,6 +418,7 @@ client.on('channelCreate', async (channel) => {
 });
 
 client.on('channelUpdate', async (oldChannel, newChannel) => {
+    if (!newChannel) return;
     try {
         if (!isRoomBySuffix(newChannel)) return;
         await sendKickPanelTo(newChannel, 'channelUpdate');
@@ -425,21 +432,19 @@ client.on('channelUpdate', async (oldChannel, newChannel) => {
 // =========================
 client.on('voiceStateUpdate', async (oldState, newState) => {
     try {
-        const member = newState.member || oldState.member;
-        if (member && !member.user.bot) {
-            // Покинул канал
-            if (oldState.channelId && oldState.channelId !== newState.channelId) {
+        const member = newState?.member || oldState?.member;
+        if (member && !member.user?.bot) {
+            if (oldState?.channelId && oldState.channelId !== newState?.channelId) {
                 voiceKicks.markLeft(oldState.channelId, member.id);
             }
-            // Зашёл в канал
-            if (newState.channelId && oldState.channelId !== newState.channelId) {
+            if (newState?.channelId && oldState?.channelId !== newState.channelId) {
                 voiceKicks.markJoined(newState.channelId, member.id);
             }
         }
 
         // Запрет входа после кика
-        if (!oldState.channelId && newState.channelId &&
-            newState.member && !newState.member.user.bot) {
+        if (!oldState?.channelId && newState?.channelId &&
+            newState.member && !newState.member.user?.bot) {
             if (voiceKicks.isBanned(newState.channelId, newState.member.id)) {
                 await newState.member.voice.disconnect().catch(() => {});
                 return;
@@ -447,8 +452,8 @@ client.on('voiceStateUpdate', async (oldState, newState) => {
         }
 
         // Чистим голоса вышедшего из канала
-        if (oldState.channelId && oldState.channelId !== newState.channelId &&
-            oldState.member && !oldState.member.user.bot) {
+        if (oldState?.channelId && oldState.channelId !== newState?.channelId &&
+            oldState.member && !oldState.member.user?.bot) {
             const chVotes = voiceKicks.getVotesFor(oldState.channelId);
             for (const [targetId, set] of chVotes.entries()) {
                 set.delete(oldState.member.id);
